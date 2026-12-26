@@ -73,7 +73,7 @@ Set `inferTasks: false` on the toolchain to skip inferred `build` and `test` tas
 
 ## Build from source
 
-This checkout pins moon 2.6.8, Zig 0.16.0, and Bazel 9.4.0. Run moon from the repo directory.
+This checkout pins moon 2.6.8, Zig 0.16.0, and Bazel 9.4.0. Run moon from the repo directory. `just linux` writes static Linux commands and the WASM plugin under `zig-out/linux/`.
 
 | Task | Description |
 | --- | --- |
@@ -81,6 +81,7 @@ This checkout pins moon 2.6.8, Zig 0.16.0, and Bazel 9.4.0. Run moon from the re
 | `moon run bazel-moon-adapter:plugin` | WASM plugin at `zig-out/bin/bazel_toolchain.wasm` |
 | `moon run bazel-moon-adapter:cli` | Command at `zig-out/bin/bazel-moon-adapter` |
 | `moon run bazel-moon-adapter:fixture` | Discover and run `testdata/hello` through moon |
+| `just linux` | Static `x86_64` and `aarch64` Linux commands plus the plugin |
 
 ## License
 
