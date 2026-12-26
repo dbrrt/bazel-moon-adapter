@@ -1,0 +1,63 @@
+$schema: "https://moonrepo.dev/schemas/project.json"
+
+language: zig
+layer: library
+stack: systems
+
+project:
+  title: bazel-moon-adapter
+  description: Moon toolchain that runs Bazel packages as moon projects. Stays at the workspace root so zig fetch resolves build.zig.zon.
+
+fileGroups:
+  library:
+    - src/**/*
+    - build.zig
+    - build.zig.zon
+
+tasks:
+  test:
+    description: Unit tests for Bazel label mapping and package source sets.
+    command: zig build test
+    inputs:
+      - group://library
+    options:
+      outputStyle: stream
+
+  plugin:
+    description: Build the moon Bazel toolchain WASM plugin.
+    command: zig build plugin
+    inputs:
+      - group://library
+    outputs:
+      - zig-out/bin/bazel_toolchain.wasm
+    options:
+      outputStyle: stream
+
+  cli:
+    description: Build the versioned command.
+    command: zig build
+    inputs:
+      - group://library
+      - src/main.zig
+    outputs:
+      - zig-out/bin/bazel-moon-adapter
+    options:
+      outputStyle: stream
+
+  fixture:
+    description: Discover and run the testdata/hello Bazel packages through moon.
+    command: bash scripts/run-fixture.sh
+    deps:
+      - plugin
+    inputs:
+      - group://library
+      - testdata/hello/MODULE.bazel
+      - testdata/hello/MODULE.bazel.lock
+      - testdata/hello/.bazelversion
+      - testdata/hello/.moon/**/*
+      - testdata/hello/app/**/*
+      - testdata/hello/lib/**/*
+      - scripts/run-fixture.sh
+    options:
+      cache: false
+      outputStyle: stream

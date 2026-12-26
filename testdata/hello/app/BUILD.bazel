@@ -1,0 +1,14 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+genrule(
+    name = "greet",
+    srcs = ["//lib/hello:hello"],
+    outs = ["greet.txt"],
+    cmd = "cat $(location //lib/hello:hello) > $@",
+)
+
+sh_test(
+    name = "greet_test",
+    srcs = ["greet_test.sh"],
+    data = [":greet"],
+)

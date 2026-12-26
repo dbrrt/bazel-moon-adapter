@@ -1,0 +1,5 @@
+$schema: "https://moonrepo.dev/schemas/toolchains.json"
+
+bazel:
+  plugin: "file://../../../zig-out/bin/bazel_toolchain.wasm"
+  version: "9.4.0"

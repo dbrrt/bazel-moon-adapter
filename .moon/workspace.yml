@@ -1,0 +1,17 @@
+$schema: "https://moonrepo.dev/schemas/workspace.json"
+
+defaultProject: bazel-moon-adapter
+versionConstraint: ">=2.6.8"
+
+# The Zig package is the workspace root so `zig fetch` resolves build.zig.zon.
+projects:
+  sources:
+    bazel-moon-adapter: "."
+
+constraints:
+  enforceLayerRelationships: true
+
+vcs:
+  client: git
+  provider: github
+  defaultBranch: main

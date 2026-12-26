@@ -1,0 +1,20 @@
+# Spec Kit feature specs stay local
+specs/
+
+# Zig
+.zig-cache/
+zig-out/
+# moon
+.moon/cache/
+testdata/hello/.moon/cache/
+
+# Bazel convenience symlinks and local output
+bazel-*
+
+# Editors and local settings
+.DS_Store
+Thumbs.db
+*.tmp
+*.swp
+.vscode/
+.idea/

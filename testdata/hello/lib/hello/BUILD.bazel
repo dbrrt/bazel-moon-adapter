@@ -1,0 +1,6 @@
+genrule(
+    name = "hello",
+    outs = ["hello.txt"],
+    cmd = "echo hello > $@",
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,306 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: bazel-moon-adapter
+
+      - name: Tag this version
+        id: version
+        working-directory: bazel-moon-adapter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 - << 'PY'
+          import pathlib, re, sys
+          text = pathlib.Path("build.zig.zon").read_text()
+          match = re.search(r'(?m)^\s*\.version = "([0-9]+\.[0-9]+\.[0-9]+)",\s*$', text)
+          if not match:
+              sys.exit("build.zig.zon has no .version")
+          print(match.group(1))
+          PY
+          )
+          tag="v${version}"
+          sha=$(git rev-parse HEAD)
+          err=$(mktemp)
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" > "${RUNNER_TEMP}/tag.json" 2>"$err"; then
+            kind=$(jq -r .object.type "${RUNNER_TEMP}/tag.json")
+            pointed=$(jq -r .object.sha "${RUNNER_TEMP}/tag.json")
+            if [ "$kind" = "tag" ]; then
+              pointed=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${pointed}" --jq .object.sha)
+            fi
+            if [ "$pointed" != "$sha" ]; then
+              echo "${tag} points at ${pointed}, not ${sha}. Bump .version. The tag was not moved." >&2
+              exit 1
+            fi
+          else
+            if ! grep -q "Not Found" "$err"; then
+              cat "$err" >&2
+              exit 1
+            fi
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${tag}" -f sha="$sha" >/dev/null
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+  plugin:
+    name: plugin
+    needs: tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: bazel-moon-adapter
+          ref: ${{ needs.tag.outputs.sha }}
+
+      - name: Install Zig
+        run: |
+          set -euo pipefail
+          version=0.16.0
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64) triple=x86_64-linux ;;
+            Linux-aarch64) triple=aarch64-linux ;;
+            Darwin-arm64) triple=aarch64-macos ;;
+            Darwin-x86_64) triple=x86_64-macos ;;
+            *) echo "unsupported runner $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+          esac
+          archive="zig-${triple}-${version}"
+          curl -fsSL "https://ziglang.org/download/${version}/${archive}.tar.xz" | tar -xJ -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/${archive}" >> "${GITHUB_PATH}"
+
+      - name: Build plugin
+        working-directory: bazel-moon-adapter
+        env:
+          RELEASE_VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          prefix="${RUNNER_TEMP}/prefix"
+          stage="${RUNNER_TEMP}/stage"
+          mkdir -p "$stage"
+          zig build plugin --prefix "$prefix"
+          wasm="$prefix/bin/bazel_toolchain.wasm"
+          test -f "$wasm"
+          python3 - "$wasm" << 'PY'
+          import pathlib, sys
+          data = pathlib.Path(sys.argv[1]).read_bytes()
+          if data[:4] != b"\x00asm":
+              raise SystemExit("not a WASM module")
+          PY
+          cp "$wasm" "${stage}/bazel-moon-adapter-${RELEASE_VERSION}-plugin.wasm"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plugin
+          path: ${{ runner.temp }}/stage/*
+          if-no-files-found: error
+          compression-level: 0
+
+  build:
+    name: ${{ matrix.asset }}
+    needs: tag
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-macos
+            asset: aarch64-macos
+            bin: bazel-moon-adapter
+            kind: tar
+            smoke: native
+          - os: macos-latest
+            target: x86_64-macos
+            asset: x86_64-macos
+            bin: bazel-moon-adapter
+            kind: tar
+            smoke: rosetta
+          - os: ubuntu-latest
+            target: x86_64-linux-musl
+            asset: x86_64-linux
+            bin: bazel-moon-adapter
+            kind: tar
+            smoke: native
+          - os: ubuntu-latest
+            target: aarch64-linux-musl
+            asset: aarch64-linux
+            bin: bazel-moon-adapter
+            kind: tar
+            smoke: none
+          - os: ubuntu-latest
+            target: x86_64-windows-gnu
+            asset: x86_64-windows
+            bin: bazel-moon-adapter.exe
+            kind: zip
+            smoke: none
+          - os: ubuntu-latest
+            target: aarch64-windows-gnu
+            asset: aarch64-windows
+            bin: bazel-moon-adapter.exe
+            kind: zip
+            smoke: none
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: bazel-moon-adapter
+          ref: ${{ needs.tag.outputs.sha }}
+
+      - name: Install Zig
+        run: |
+          set -euo pipefail
+          version=0.16.0
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64) triple=x86_64-linux ;;
+            Linux-aarch64) triple=aarch64-linux ;;
+            Darwin-arm64) triple=aarch64-macos ;;
+            Darwin-x86_64) triple=x86_64-macos ;;
+            *) echo "unsupported runner $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+          esac
+          archive="zig-${triple}-${version}"
+          curl -fsSL "https://ziglang.org/download/${version}/${archive}.tar.xz" | tar -xJ -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/${archive}" >> "${GITHUB_PATH}"
+
+      - name: Build
+        working-directory: bazel-moon-adapter
+        env:
+          RELEASE_VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          prefix="${RUNNER_TEMP}/prefix"
+          stage="${RUNNER_TEMP}/stage"
+          mkdir -p "$stage"
+          zig build -Doptimize=ReleaseSafe -Dstrip=true -Dtarget="${{ matrix.target }}" --prefix "$prefix"
+          bin="$prefix/bin/${{ matrix.bin }}"
+          file "$bin"
+          python3 - "$bin" "${{ matrix.asset }}" << 'PY'
+          import pathlib, struct, sys
+          path, kind = sys.argv[1], sys.argv[2]
+          data = pathlib.Path(path).read_bytes()
+          if kind.endswith("-macos"):
+              magic, cpu = struct.unpack_from("<II", data, 0)
+              if magic != 0xFEEDFACF:
+                  raise SystemExit(f"not a 64-bit Mach-O: {magic:#x}")
+              expected = 0x0100000C if kind.startswith("aarch64-") else 0x01000007
+              if cpu != expected:
+                  raise SystemExit(f"unexpected Mach-O cpu {cpu:#x}")
+          elif kind.endswith("-linux"):
+              if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+                  raise SystemExit("not a 64-bit little-endian ELF")
+              machine = struct.unpack_from("<H", data, 18)[0]
+              expected = 183 if kind.startswith("aarch64-") else 62
+              if machine != expected:
+                  raise SystemExit(f"unexpected ELF machine {machine}")
+              phoff = struct.unpack_from("<Q", data, 32)[0]
+              phentsize = struct.unpack_from("<H", data, 54)[0]
+              phnum = struct.unpack_from("<H", data, 56)[0]
+              for index in range(phnum):
+                  p_type = struct.unpack_from("<I", data, phoff + index * phentsize)[0]
+                  if p_type == 3:
+                      raise SystemExit("linux binary is dynamically linked")
+          elif kind.endswith("-windows"):
+              if data[:2] != b"MZ":
+                  raise SystemExit("not a PE executable")
+              pe = struct.unpack_from("<I", data, 0x3C)[0]
+              if data[pe:pe + 4] != b"PE\0\0":
+                  raise SystemExit("not a PE executable")
+              machine = struct.unpack_from("<H", data, pe + 4)[0]
+              expected = 0xAA64 if kind.startswith("aarch64-") else 0x8664
+              if machine != expected:
+                  raise SystemExit(f"unexpected PE machine {machine:#x}")
+          else:
+              raise SystemExit(f"unknown asset {kind}")
+          PY
+          version="$RELEASE_VERSION"
+          case "${{ matrix.smoke }}" in
+            native)
+              test "$("$bin" --version)" = "bazel-moon-adapter ${version}"
+              ;;
+            rosetta)
+              if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+                test "$(arch -x86_64 "$bin" --version)" = "bazel-moon-adapter ${version}"
+              fi
+              ;;
+          esac
+          archive="bazel-moon-adapter-${version}-${{ matrix.asset }}"
+          if [ "${{ matrix.kind }}" = "zip" ]; then
+            (cd "$prefix/bin" && zip "${stage}/${archive}.zip" "${{ matrix.bin }}")
+          else
+            chmod +x "$bin"
+            tar -C "$prefix/bin" -czf "${stage}/${archive}.tar.gz" "${{ matrix.bin }}"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ runner.temp }}/stage/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish
+    needs: [tag, plugin, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(*.tar.gz *.zip *.wasm)
+          test "${#files[@]}" -eq 7
+          sha256sum "${files[@]}" | tee SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          version="$RELEASE_VERSION"
+          notes="${RUNNER_TEMP}/notes.md"
+          {
+            echo "Downloads for macOS, Linux, and Windows. Linux binaries are statically linked. Each archive contains \`bazel-moon-adapter\` or \`bazel-moon-adapter.exe\`. The WASM file is the moon toolchain plugin."
+            echo
+            echo "| Platform | Archive |"
+            echo "| --- | --- |"
+            echo "| macOS Apple Silicon | \`bazel-moon-adapter-${version}-aarch64-macos.tar.gz\` |"
+            echo "| macOS Intel | \`bazel-moon-adapter-${version}-x86_64-macos.tar.gz\` |"
+            echo "| Linux x86_64 | \`bazel-moon-adapter-${version}-x86_64-linux.tar.gz\` |"
+            echo "| Linux arm64 | \`bazel-moon-adapter-${version}-aarch64-linux.tar.gz\` |"
+            echo "| Windows x86_64 | \`bazel-moon-adapter-${version}-x86_64-windows.zip\` |"
+            echo "| Windows arm64 | \`bazel-moon-adapter-${version}-aarch64-windows.zip\` |"
+            echo "| moon plugin | \`bazel-moon-adapter-${version}-plugin.wasm\` |"
+          } > "$notes"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --title "bazel-moon-adapter ${tag}" --notes-file "$notes"
+          fi

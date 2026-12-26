@@ -1,0 +1,14 @@
+$schema: "https://moonrepo.dev/schemas/workspace.json"
+
+versionConstraint: ">=2.6.8"
+
+projects:
+  globFormat: source-path
+  globs:
+    - "**/BUILD.bazel"
+    - "**/BUILD"
+
+vcs:
+  client: git
+  provider: github
+  defaultBranch: main
